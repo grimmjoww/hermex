@@ -6152,6 +6152,87 @@ final class ChatViewModelSendTests: XCTestCase {
     }
 
     @MainActor
+    func testSelectingComposerModelRefreshesContextWindowSnapshotFromStampedFields() async throws {
+        // Issue #1: picking a model with a different context window (e.g.
+        // glm-5.3-flash, 1M context) must refresh the composer ring from the
+        // six fields the server stamps on /api/session/update — and a later
+        // switch whose response omits them must leave the usable snapshot
+        // alone instead of blanking it.
+        let stampedModel = "glm-5.3-flash"
+        let viewModel = try makeViewModel(
+            sessionSummary: makeSession(model: "gpt-5.4", modelProvider: nil, profile: "work")
+        ) { request in
+            switch request.url?.path {
+            case "/api/session/update":
+                let body = try XCTUnwrap(apiTestJSONBody(from: request))
+                let model = body["model"] as? String
+                if model == stampedModel {
+                    return apiTestJSONResponse("""
+                    {
+                      "session": {
+                        "session_id": "session-abc",
+                        "workspace": "/tmp/workspace",
+                        "model": "\(stampedModel)",
+                        "model_provider": "z-ai",
+                        "profile": "work",
+                        "context_length": 1000000,
+                        "threshold_tokens": 900000,
+                        "last_prompt_tokens": 1234,
+                        "input_tokens": 1234,
+                        "output_tokens": 567,
+                        "estimated_cost": 0.0123
+                      }
+                    }
+                    """, for: request)
+                }
+                return apiTestJSONResponse("""
+                {
+                  "session": {
+                    "session_id": "session-abc",
+                    "workspace": "/tmp/workspace",
+                    "model": "gpt-5.4",
+                    "model_provider": "openai",
+                    "profile": "work"
+                  }
+                }
+                """, for: request)
+            case "/api/reasoning":
+                return apiTestJSONResponse(#"{"reasoning_effort": "medium"}"#, for: request)
+            default:
+                XCTFail("Unexpected request path: \(request.url?.path ?? "nil")")
+                throw URLError(.badURL)
+            }
+        }
+
+        XCTAssertNil(viewModel.contextWindowSnapshot)
+
+        let didSelectStamped = await viewModel.selectComposerModel(ModelCatalogOption(
+            id: stampedModel,
+            displayName: "GLM 5.3 Flash",
+            providerID: "z-ai"
+        ))
+        XCTAssertTrue(didSelectStamped)
+        XCTAssertEqual(viewModel.contextWindowSnapshot?.contextLength, 1_000_000)
+        XCTAssertEqual(viewModel.contextWindowSnapshot?.thresholdTokens, 900_000)
+        XCTAssertEqual(viewModel.contextWindowSnapshot?.lastPromptTokens, 1234)
+        XCTAssertEqual(viewModel.contextWindowSnapshot?.inputTokens, 1234)
+        XCTAssertEqual(viewModel.contextWindowSnapshot?.outputTokens, 567)
+        XCTAssertEqual(viewModel.contextWindowSnapshot?.estimatedCost ?? -1, 0.0123, accuracy: 0.0001)
+
+        // A switch whose response carries none of the six fields keeps the
+        // snapshot from the stamped model.
+        let didSelectUnstamped = await viewModel.selectComposerModel(ModelCatalogOption(
+            id: "gpt-5.4",
+            displayName: "GPT 5.4",
+            providerID: "openai"
+        ))
+        XCTAssertTrue(didSelectUnstamped)
+        XCTAssertEqual(viewModel.contextWindowSnapshot?.contextLength, 1_000_000)
+        XCTAssertEqual(viewModel.contextWindowSnapshot?.thresholdTokens, 900_000)
+        XCTAssertEqual(viewModel.contextWindowSnapshot?.estimatedCost ?? -1, 0.0123, accuracy: 0.0001)
+    }
+
+    @MainActor
     func testExplicitComposerModelPickSurvivesFailedChatStartUntilStreamStarts() async throws {
         let openRouterModel = "deepseek/deepseek-chat-v3-0324:free"
         var chatStartBodies: [[String: Any]] = []

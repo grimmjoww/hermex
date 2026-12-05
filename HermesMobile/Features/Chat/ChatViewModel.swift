@@ -907,6 +907,28 @@ final class ChatViewModel {
             currentModelProvider = response.session?.modelProvider ?? option.providerID
             currentWorkspace = response.session?.workspace ?? currentWorkspace
             pendingExplicitModelPick = true
+            // Issue #1: the server re-stamps the context window for the new
+            // model (e.g. glm-5.3-flash's 1M context), but the composer ring
+            // kept the previous model's numbers. Refresh the snapshot only
+            // when the response actually carries context fields — older
+            // fixtures and servers that omit them leave a usable snapshot
+            // alone instead of blanking it to all-nil.
+            if let session = response.session,
+               session.contextLength != nil
+                || session.thresholdTokens != nil
+                || session.lastPromptTokens != nil
+                || session.inputTokens != nil
+                || session.outputTokens != nil
+                || session.estimatedCost != nil {
+                contextWindowSnapshot = ContextWindowSnapshot(
+                    contextLength: session.contextLength,
+                    thresholdTokens: session.thresholdTokens,
+                    lastPromptTokens: session.lastPromptTokens,
+                    inputTokens: session.inputTokens,
+                    outputTokens: session.outputTokens,
+                    estimatedCost: session.estimatedCost
+                )
+            }
             // Still inside the isUpdatingComposerConfiguration window, so the
             // effort menu stays disabled until the new model's gating lands —
             // no interactable flash of the previous model's options (issue #18).
